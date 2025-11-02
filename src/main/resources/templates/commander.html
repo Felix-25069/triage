@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <title>Commander Dashboard</title>
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.3/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.3/dist/leaflet.js"></script>
+
+  <style>
+    body {
+      font-family: "Segoe UI", Tahoma, sans-serif;
+      background: #f4f7fb;
+      color: #333;
+      margin: 0;
+      padding: 20px;
+    }
+    h2 { text-align: center; color: #2c3e50; margin-bottom: 10px; }
+
+    section {
+      background: #fff;
+      margin: 20px auto;
+      padding: 20px;
+      border-radius: 12px;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
+      max-width: 1200px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+    }
+    th, td {
+      padding: 10px;
+      border-bottom: 1px solid #ddd;
+      text-align: left;
+    }
+    th {
+      background: #3498db;
+      color: white;
+    }
+    tr:hover { background: #f1f1f1; }
+    .triage-RED { color: #e74c3c; font-weight: bold; }
+    .triage-YELLOW { color: #f1c40f; font-weight: bold; }
+    .triage-GREEN { color: #27ae60; font-weight: bold; }
+    .triage-BLACK { color: #2c3e50; font-weight: bold; }
+
+    .header-group {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .summary { margin-top: 10px; font-weight: bold; color: #555; }
+
+    button {
+      background: #2980b9;
+      color: #fff;
+      border: none;
+      padding: 10px 15px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button:hover { background: #1f6391; }
+
+    #map {
+      height: 500px;
+      width: 100%;
+      border-radius: 12px;
+      margin-top: 15px;
+    }
+
+    a.gps-link {
+      color: #2980b9;
+      text-decoration: none;
+      font-weight: 500;
+    }
+    a.gps-link:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+
+<body>
+  <h2>Commander Dashboard</h2>
+
+  <!-- 🏥 Hospital Patients -->
+  <section id="hospital-section">
+    <div class="header-group">
+      <h3>🏥 Patients Assigned to Hospitals</h3>
+      <div class="summary" id="hospital-summary"></div>
+    </div>
+    <table id="hospital-table">
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Name</th>
+          <th>Triage</th>
+          <th>Assigned Hospital</th>
+          <th>GPS</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <!-- ⚰️ Morgue Patients -->
+  <section id="morgue-section">
+    <div class="header-group">
+      <h3>⚰️ Deceased Transferred to Morgues</h3>
+      <div class="summary" id="morgue-summary"></div>
+    </div>
+    <table id="morgue-table">
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Name</th>
+          <th>Triage</th>
+          <th>Assigned Morgue</th>
+          <th>GPS</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <!-- 🏗️ Resource Overview -->
+  <section>
+    <div class="header-group">
+      <h3>🏗️ Resources Overview</h3>
+      <button onclick="toggleResources()">View Hospitals & Morgues</button>
+    </div>
+    <div id="resource-tables" style="display:none;">
+      <h4>🏥 Hospitals</h4>
+      <table id="hospitals-table">
+        <thead>
+          <tr><th>Name</th><th>Capacity</th><th>Occupied</th><th>Available</th><th>GPS</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+
+      <h4>⚰️ Morgues</h4>
+      <table id="morgues-table">
+        <thead>
+          <tr><th>Name</th><th>Capacity</th><th>Occupied</th><th>Available</th><th>GPS</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 🗺️ Interactive Map -->
+  <section>
+    <h3>🗺️ GPS Dashboard</h3>
+    <div id="map"></div>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+
+  <script>
+    let map;
+    let markers = [];
+
+    const socket = new SockJS('/ws');
+    const stompClient = Stomp.over(socket);
+    stompClient.debug = null;
+
+    stompClient.connect({}, () => {
+      stompClient.subscribe('/topic/patients', msg => updatePatients(JSON.parse(msg.body)));
+      fetchAllData();
+    });
+
+    async function fetchAllData() {
+      const [patients, hospitals, morgues] = await Promise.all([
+        fetch("/api/patients").then(r => r.json()),
+        fetch("/api/hospitals").then(r => r.json()),
+        fetch("/api/morgues").then(r => r.json())
+      ]);
+      updatePatients(patients);
+      populateResources(hospitals, morgues);
+      renderMap(hospitals, morgues);
+    }
+
+    // ✅ Updated: GPS cells are now clickable for all patients
+    function updatePatients(patients) {
+      const hospitalBody = document.querySelector("#hospital-table tbody");
+      const morgueBody = document.querySelector("#morgue-table tbody");
+      hospitalBody.innerHTML = "";
+      morgueBody.innerHTML = "";
+
+      let hospitalCount = 0;
+      let morgueCount = 0;
+
+      patients.forEach(p => {
+        const triageClass = `triage-${p.triage}`;
+        const lat = p.gpsLat ?? null;
+        const lng = p.gpsLng ?? null;
+        const gpsHtml = lat && lng
+          ? `<a href="#" class="gps-link" onclick="focusMap(${lat},${lng})">📍 ${lat.toFixed(4)}, ${lng.toFixed(4)}</a>`
+          : "—";
+
+        if (p.triage === "BLACK" || p.status?.toLowerCase().includes("morgue")) {
+          morgueCount++;
+          morgueBody.insertAdjacentHTML("beforeend", `
+            <tr>
+              <td>${p.id}</td><td>${p.name}</td>
+              <td class="${triageClass}">${p.triage}</td>
+              <td>${p.assignedMorgueName ?? 'Unassigned'}</td>
+              <td>${gpsHtml}</td>
+              <td>${p.status}</td>
+            </tr>`);
+        } else {
+          hospitalCount++;
+          hospitalBody.insertAdjacentHTML("beforeend", `
+            <tr>
+              <td>${p.id}</td><td>${p.name}</td>
+              <td class="${triageClass}">${p.triage}</td>
+              <td>${p.assignedHospitalName ?? 'Unassigned'}</td>
+              <td>${gpsHtml}</td>
+              <td>${p.status}</td>
+            </tr>`);
+        }
+      });
+
+      document.getElementById("hospital-summary").textContent = `Total: ${hospitalCount}`;
+      document.getElementById("morgue-summary").textContent = `Total: ${morgueCount}`;
+    }
+
+    function toggleResources() {
+      const div = document.getElementById("resource-tables");
+      div.style.display = div.style.display === "none" ? "block" : "none";
+    }
+
+    function populateResources(hospitals, morgues) {
+      const hBody = document.querySelector("#hospitals-table tbody");
+      const mBody = document.querySelector("#morgues-table tbody");
+      hBody.innerHTML = "";
+      mBody.innerHTML = "";
+
+      hospitals.forEach(h => {
+        const available = h.capacity - h.occupied;
+        hBody.insertAdjacentHTML("beforeend", `
+          <tr>
+            <td>${h.name}</td>
+            <td>${h.capacity}</td>
+            <td>${h.occupied}</td>
+            <td>${available}</td>
+            <td><a href="#" class="gps-link" onclick="focusMap(${h.latitude},${h.longitude})">
+                📍 ${h.latitude.toFixed(4)}, ${h.longitude.toFixed(4)}</a></td>
+          </tr>`);
+      });
+
+      morgues.forEach(m => {
+        const available = m.capacity - m.occupied;
+        mBody.insertAdjacentHTML("beforeend", `
+          <tr>
+            <td>${m.name}</td>
+            <td>${m.capacity}</td>
+            <td>${m.occupied}</td>
+            <td>${available}</td>
+            <td><a href="#" class="gps-link" onclick="focusMap(${m.latitude},${m.longitude})">
+                📍 ${m.latitude.toFixed(4)}, ${m.longitude.toFixed(4)}</a></td>
+          </tr>`);
+      });
+    }
+
+    function renderMap(hospitals, morgues) {
+      if (!map) {
+        map = L.map('map').setView([0, 0], 3);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(map);
+      }
+
+      markers.forEach(m => map.removeLayer(m));
+      markers = [];
+
+      hospitals.forEach(h => {
+        const marker = L.marker([h.latitude, h.longitude])
+          .bindPopup(`<b>${h.name}</b><br>🏥 Capacity: ${h.capacity}<br>Occupied: ${h.occupied}`);
+        marker.addTo(map);
+        markers.push(marker);
+      });
+
+      morgues.forEach(m => {
+        const marker = L.marker([m.latitude, m.longitude], { icon: L.icon({
+          iconUrl: "https://cdn-icons-png.flaticon.com/512/2967/2967898.png",
+          iconSize: [32, 32]
+        })})
+          .bindPopup(`<b>${m.name}</b><br>⚰️ Capacity: ${m.capacity}<br>Occupied: ${m.occupied}`);
+        marker.addTo(map);
+        markers.push(marker);
+      });
+    }
+
+    // ✅ Click GPS → zoom + popup open
+    function focusMap(lat, lng) {
+      map.setView([lat, lng], 16);
+      const marker = markers.find(m => {
+        const pos = m.getLatLng();
+        return Math.abs(pos.lat - lat) < 0.0001 && Math.abs(pos.lng - lng) < 0.0001;
+      });
+      if (marker) marker.openPopup();
+    }
+  </script>
+</body>
+</html>

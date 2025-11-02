@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <title>Responder Dashboard</title>
+  <style>
+    body { font-family: "Segoe UI", Tahoma, sans-serif; background: #f4f7fb; margin: 0; padding: 20px; color: #333; }
+    h2, h3 { text-align: center; color: #2c3e50; }
+    form { background: #fff; padding: 20px; margin: 20px auto; border-radius: 12px; max-width: 650px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
+    label { display: block; margin-top: 10px; font-weight: 600; }
+    input, select { width: 100%; padding: 8px; margin-top: 5px; border: 1px solid #ccc; border-radius: 6px; }
+    button { margin-top: 15px; background: #3498db; color: white; border: none; padding: 12px 18px; border-radius: 8px; cursor: pointer; font-size: 15px; }
+    button:hover { background: #2980b9; }
+    table { width: 100%; margin-top: 20px; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
+    th, td { padding: 10px; border-bottom: 1px solid #ddd; text-align: left; }
+    tr:hover { background: #f1f1f1; }
+    .triage-RED { background: #e74c3c; color: white; padding: 4px 8px; border-radius: 6px; }
+    .triage-YELLOW { background: #f1c40f; color: black; padding: 4px 8px; border-radius: 6px; }
+    .triage-GREEN { background: #27ae60; color: white; padding: 4px 8px; border-radius: 6px; }
+    .triage-BLACK { background: #2c3e50; color: white; padding: 4px 8px; border-radius: 6px; }
+
+    .toast-container {
+      position: fixed; top: 100px; left: 50%; transform: translateX(-50%);
+      display: flex; flex-direction: column; align-items: center; gap: 10px; z-index: 9999999;
+    }
+    .toast {
+      background: linear-gradient(135deg, #27ae60, #2ecc71);
+      color: #fff; padding: 16px 24px; border-radius: 10px;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.25);
+      font-size: 17px; min-width: 400px; text-align: center; position: relative;
+      animation: slideIn 0.4s ease-out;
+    }
+    .toast button.dismiss-btn {
+      position: absolute; top: 8px; right: 12px;
+      background: transparent; border: none; color: white; font-size: 18px; cursor: pointer; font-weight: bold;
+    }
+    .toast button.dismiss-btn:hover { color: #000; }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(-20px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    select[name="triage"] { background: #ddd; pointer-events: none; opacity: 0.8; }
+  </style>
+</head>
+
+<body>
+  <h2>Responder Dashboard</h2>
+
+  <h3>Register Patient</h3>
+  <form id="registerForm">
+    <label>Name:</label><input type="text" name="name" required>
+    <label>Age:</label><input type="number" name="age" required>
+
+    <label>Sex:</label>
+    <select name="sex" required>
+      <option value="MALE">Male</option>
+      <option value="FEMALE">Female</option>
+      <option value="OTHER">Other</option>
+    </select>
+
+    <label>Vitals:</label>
+    <div class="vitals-section">
+      <label>Pulse (bpm):</label><input type="number" name="pulse" id="pulse" min="0" max="250" oninput="calculateTriage()">
+      <label>Respiration Rate (breaths/min):</label><input type="number" name="respiration" id="respiration" min="0" max="60" oninput="calculateTriage()">
+      <label>Systolic BP (mmHg):</label><input type="number" name="bpSystolic" id="bpSystolic" min="0" max="250" oninput="calculateTriage()">
+      <label>Oxygen Saturation (%):</label><input type="number" name="spo2" id="spo2" min="0" max="100" oninput="calculateTriage()">
+      <label>Consciousness:</label>
+      <select name="consciousness" id="consciousness" onchange="calculateTriage()">
+        <option value="Alert">Alert</option>
+        <option value="Voice">Responds to Voice</option>
+        <option value="Pain">Responds to Pain</option>
+        <option value="Unresponsive">Unresponsive</option>
+      </select>
+    </div>
+
+    <label>Triage (Auto-assigned):</label>
+    <select name="triage" id="triage" required>
+      <option value="GREEN" selected>GREEN</option>
+      <option value="YELLOW">YELLOW</option>
+      <option value="RED">RED</option>
+      <option value="BLACK">BLACK</option>
+    </select>
+
+    <label>GPS Latitude:</label><input type="number" step="any" name="gpsLat" id="gpsLat">
+    <label>GPS Longitude:</label><input type="number" step="any" name="gpsLng" id="gpsLng">
+    <button type="button" onclick="getLocation()">Get GPS</button>
+    <button type="submit">Register Patient</button>
+  </form>
+
+  <h3>Registered Patients</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th><th>Name</th><th>Triage</th><th>GPS</th><th>Status</th>
+      </tr>
+    </thead>
+    <tbody id="patient-table-body" th:each="p : ${patients}">
+      <tr>
+        <td th:text="${p.id}"></td>
+        <td th:text="${p.name}"></td>
+        <td><span th:class="'triage-' + ${p.triage}" th:text="${p.triage}"></span></td>
+        <td th:text="${p.gpsLat} + ', ' + ${p.gpsLng}"></td>
+        <td th:text="${p.status}"></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="toast-container"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+
+  <script>
+    // --- Calculate Triage Automatically ---
+    function calculateTriage() {
+      const pulse = parseFloat(document.getElementById('pulse').value);
+      const respiration = parseFloat(document.getElementById('respiration').value);
+      const bp = parseFloat(document.getElementById('bpSystolic').value);
+      const spo2 = parseFloat(document.getElementById('spo2').value);
+      const consciousness = document.getElementById('consciousness').value;
+      const triage = document.getElementById('triage');
+
+      // Basic logic (can be refined to your hospital protocol)
+      if (consciousness === "Unresponsive" || bp < 60 || spo2 < 80) {
+        triage.value = "BLACK"; // deceased or near death
+      } else if (spo2 < 90 || respiration > 30 || bp < 90 || pulse > 130) {
+        triage.value = "RED"; // critical
+      } else if (respiration > 20 || bp < 100 || pulse > 100) {
+        triage.value = "YELLOW"; // serious but stable
+      } else {
+        triage.value = "GREEN"; // minor
+      }
+    }
+
+    // --- GPS Fetch ---
+    function getLocation() {
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          pos => {
+            document.getElementById("gpsLat").value = pos.coords.latitude.toFixed(6);
+            document.getElementById("gpsLng").value = pos.coords.longitude.toFixed(6);
+          },
+          err => alert("Unable to fetch location: " + err.message)
+        );
+      } else alert("Geolocation not supported by this browser.");
+    }
+
+    // --- WebSocket setup ---
+    const socket = new SockJS('/ws');
+    const stompClient = Stomp.over(socket);
+    stompClient.debug = null;
+
+    stompClient.connect({}, frame => {
+      stompClient.subscribe('/topic/responder-popup', message => {
+        setTimeout(() => showToast(message.body), 5000);
+      });
+      stompClient.subscribe('/topic/patients', message => {
+        const patients = JSON.parse(message.body);
+        const tbody = document.getElementById('patient-table-body');
+        tbody.innerHTML = '';
+        patients.forEach(p => {
+          const row = document.createElement('tr');
+          row.innerHTML = `
+            <td>${p.id}</td>
+            <td>${p.name}</td>
+            <td><span class="triage-${p.triage}">${p.triage}</span></td>
+            <td>${p.gpsLat ?? ''}, ${p.gpsLng ?? ''}</td>
+            <td>${p.status}</td>
+          `;
+          tbody.appendChild(row);
+        });
+      });
+    });
+
+    // --- Toast Popup Function ---
+    function showToast(message) {
+      const container = document.querySelector('.toast-container');
+      const toast = document.createElement('div');
+      toast.className = 'toast';
+      toast.innerHTML = `
+        <button class="dismiss-btn" onclick="this.parentElement.remove()">✖</button>
+        ${message}
+      `;
+      container.appendChild(toast);
+    }
+
+    // --- Submit form ---
+    document.getElementById("registerForm").addEventListener("submit", function(event) {
+      event.preventDefault();
+      const formData = new FormData(this);
+
+      fetch("/responder/register", {
+        method: "POST",
+        body: formData
+      })
+      .then(response => {
+        if (!response.ok) throw new Error("Failed to register patient");
+        return response.text();
+      })
+      .then(() => {
+        showToast("✅ Patient registered successfully! ⏳ Assigning hospital...");
+        this.reset();
+      })
+      .catch(err => alert("Error: " + err.message));
+    });
+
+    window.onload = getLocation;
+  </script>
+</body>
+</html>
